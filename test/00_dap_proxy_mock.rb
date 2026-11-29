@@ -1,4 +1,9 @@
 class MockDAPClient
+  def evaluate(_args)
+    response = { 'success' => false }
+    block_given? ? yield(response) : response
+  end
+
   def scopes(_args)
     response = {
       'seq' => 0,

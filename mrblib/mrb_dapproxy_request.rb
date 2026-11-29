@@ -151,6 +151,19 @@ class DapProxy
     "mrb_debug_get_#{MRUBY_VARIABLE_TYPE[index]}_variable(mrb, \"#{varname}\")"
   end
 
+  # The whole stack is asked for: the Ruby frames go before the native ones, so the range the client
+  # asked for is cut from the combined list (add_mruby_stack; the buffered request keeps it).
+  def mruby_stack_trace(message)
+    return message if @mruby_code_fetch_bp.nil? || message['arguments'].nil?
+
+    arguments = message['arguments'].dup
+    arguments.delete('startFrame')
+    arguments.delete('levels')
+    message = message.dup
+    message['arguments'] = arguments
+    message
+  end
+
   def mruby_scopes(message)
     @logger.puts "mruby_scopes: frameId=#{message['arguments']['frameId']} " \
                  "last_stack=#{@last_stack.nil? ? 'nil' : @last_stack['id']} " \
@@ -158,6 +171,11 @@ class DapProxy
     return message if @mruby_code_fetch_bp.nil?
     return message if @last_stack.nil?
     return message unless stop_at_mruby_code?
+
+    if !@mruby_caller_ids.nil? && @mruby_caller_ids.include?(message['arguments']['frameId'])
+      reply_failure(message, 'variables of caller frames are not available yet')
+      return nil
+    end
     return message if message['arguments']['frameId'] != @last_stack['id']
 
     scope_body = { 'scopes' => [] }
@@ -175,7 +193,7 @@ class DapProxy
                                   'namedVariables' => variables.size,
                                   'indexedVariables' => 0,
                                   'expensive' => false,
-                                  'variablesReference' => i + 1 })
+                                  'variablesReference' => MRUBY_VARIABLES_REFERENCE_BASE + i + 1 })
     end
     response = { 'seq' => seq, 'type' => 'response', 'request_seq' => message['seq'],
                  'success' => true, 'command' => 'scopes', 'body' => scope_body }
@@ -195,7 +213,10 @@ class DapProxy
   def mruby_variables(message)
     return message unless stop_at_mruby_code?
 
-    var_index = message['arguments']['variablesReference'] - 1
+    var_index = message['arguments']['variablesReference'] - MRUBY_VARIABLES_REFERENCE_BASE - 1
+    # another reference is one of the native adapter (a native frame is selected)
+    return message if var_index < 0 || var_index >= MRUBY_VARIABLE_TYPE.size
+
     res = mruby_evaluate(mruby_variables_expr(var_index))
     return message if res.nil? || !res['success']
 
@@ -214,6 +235,16 @@ class DapProxy
     @logger.puts response
     send_message(@client_out, response)
     nil
+  end
+
+  # Answers a request of the client itself with a failure.
+  def reply_failure(request, reason)
+    response = { 'seq' => 0, 'type' => 'response', 'request_seq' => request['seq'], 'success' => false,
+                 'command' => request['command'], 'message' => reason,
+                 'body' => { 'error' => { 'id' => 1, 'format' => reason } } }
+    @logger.puts '<=========='
+    @logger.puts response
+    send_message(@client_out, response)
   end
 
   def mruby_set_function_breakpoints(message)

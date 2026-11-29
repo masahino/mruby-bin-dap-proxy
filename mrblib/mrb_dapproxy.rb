@@ -4,6 +4,9 @@ class DapProxy
   MRUBY_CFUNC_FUNC = 'mrb_debug_cfunc_function'.freeze
   MRUBY_STEP_IN_PATTERN = '^mrb_debug_(breakpoint|cfunc)_function$'.freeze
   MRUBY_VARIABLE_TYPE = %w[local global instance].freeze
+  # variablesReference of the scopes the proxy makes up: base + 1 ... so that they cannot be taken
+  # for references of the native adapter (its variables are looked at with a native frame selected)
+  MRUBY_VARIABLES_REFERENCE_BASE = 0x20000000
 
   DEFAULT_CONFIG = {
     adapter: 'lldb-vscode',
@@ -35,6 +38,7 @@ class DapProxy
     @cfunc_step = nil # nil, :waiting, :running, :entering or :returning (see mrb_dapproxy_cfunc.rb)
     @cfunc_target = nil
     @in_cfunc = false
+    @mruby_caller_ids = [] # ids of the Ruby frames above the current one (they have no variables yet)
   end
 
   def setup_mruby_breakpoint(config)
@@ -202,6 +206,8 @@ class DapProxy
       when 'variables'
         message = mruby_variables(message)
         return if message.nil?
+      when 'stackTrace'
+        message = mruby_stack_trace(message)
       end
     end
     @logger.puts "\t==========>"
@@ -219,48 +225,116 @@ class DapProxy
     { 'path' => filename, 'name' => File.basename(filename) }
   end
 
+  # The response to the whole stack (mruby_stack_trace). At a Ruby line the Ruby frames come first and
+  # the native ones follow, marked subtle; then the range the client asked for is cut from that list.
   def add_mruby_stack(message)
+    return message if message['success'] == false
+
+    native = message['body']['stackFrames']
+    return message if native.empty?
+
+    start_frame, levels = requested_stack_range(message)
+    @mruby_caller_ids = []
+    @last_stack = native[0]
+    top = native[0]['name'] == MRUBY_CODE_FETCH_FUNC ? mruby_top_frame(native[0]) : nil
+    ruby_count = top.nil? ? 0 : mruby_ruby_frames(top, native[0]['id'])
+    # all of them, also those outside of the range asked for this time
+    (1...ruby_count).each { |i| @mruby_caller_ids.push top['id'] - i }
+
+    native_total = message['body']['totalFrames'] || native.size
+    total = ruby_count + native_total
+    last = levels > 0 ? [start_frame + levels, total].min : total
+    frames = []
+    (start_frame...last).each do |i|
+      if i < ruby_count
+        frames.push(i == 0 ? top : mruby_caller_frame(top, i, native[0]['id']))
+      else
+        frame = native[i - ruby_count]
+        next if frame.nil?
+
+        frame = frame.merge('presentationHint' => 'subtle') unless top.nil?
+        frames.push frame
+      end
+    end
+    @last_stack = top unless top.nil?
+    message['body']['stackFrames'] = frames
+    message['body']['totalFrames'] = total
+    message
+  end
+
+  # [startFrame, levels] the client asked for; levels 0 means all
+  def requested_stack_range(message)
+    start_frame = 0
     levels = 0
     @request_buffer.select { |req| req['seq'] == message['request_seq'] }.each do |org_req|
-      if !org_req['arguments']['startFrame'].nil? && org_req['arguments']['startFrame'] > 0
-        return message
-      end
+      next if org_req['arguments'].nil?
 
-      levels = org_req['arguments']['levels'] unless org_req['arguments']['levels'].nil?
+      start_frame = org_req['arguments']['startFrame'] || 0
+      levels = org_req['arguments']['levels'] || 0
     end
-    @last_stack = message['body']['stackFrames'][0]
-    frame_id = @last_stack['id'].to_i
-    return message if @last_stack['name'] != MRUBY_CODE_FETCH_FUNC
+    [start_frame, levels]
+  end
 
-    mrb_stack = { 'column' => 1, 'id' => @last_stack['id'] - 1, 'name' => '[mruby]'}#MRUBY_CODE_FETCH_FUNC }
-    @debugger.scopes({ 'frameId' => frame_id }) do |res|
+  # The frame of the Ruby line being run, from the variables of mruby-debug, or nil.
+  def mruby_top_frame(native_frame)
+    top = { 'column' => 1, 'id' => native_frame['id'] - 1, 'name' => '[mruby]' }
+    @debugger.scopes({ 'frameId' => native_frame['id'] }) do |res|
       @logger.puts res
-      return message if res['success'] == false
+      return nil if res['success'] == false
     end
     @debugger.variables({ 'variablesReference' => @debugger_config[:variable_references] }) do |res|
       @logger.puts res
-      if res['success']
-        res['body']['variables'].each do |var|
-          if var['name'] == 'filename'
-            mrb_stack['source'] = mruby_frame_source(var['value'].split(' ')[-1].gsub('"', ''))
-          end
-          mrb_stack['line'] = var['value'].to_i if var['name'] == 'line'
-          @last_ciidx = var['value'].to_i if var['name'] == 'ciidx'
-        end
-        if mrb_stack['source'].nil? || mrb_stack['line'].nil?
-          return message
-        end
+      return nil unless res['success']
 
-        @last_stack = mrb_stack
-        message['body']['totalFrames'] += 1
-        if levels == 1
-          message['body']['stackFrames'][0] = mrb_stack
-        else
-          message['body']['stackFrames'].unshift mrb_stack
+      res['body']['variables'].each do |var|
+        if var['name'] == 'filename'
+          top['source'] = mruby_frame_source(var['value'].split(' ')[-1].gsub('"', ''))
         end
+        top['line'] = var['value'].to_i if var['name'] == 'line'
+        @last_ciidx = var['value'].to_i if var['name'] == 'ciidx'
       end
     end
-    message
+    return nil if top['source'].nil? || top['line'].nil?
+
+    top
+  end
+
+  # The number of Ruby frames, and the name of the current one. 1 when mruby-debug in the debuggee
+  # has no call stack helpers: the current frame alone, as before.
+  def mruby_ruby_frames(top, frame_id)
+    res = mruby_evaluate('mrb_debug_get_frame_count(mrb)', frame_id)
+    return 1 if res.nil? || !res['success']
+
+    count = res['body']['result'].to_s.split(' ')[-1].to_i
+    return 1 if count <= 0
+
+    info = mruby_frame_info(0, frame_id)
+    top['name'] = info[0] unless info.nil?
+    count
+  end
+
+  # ["label", "file", "line"] from mruby-debug, or nil
+  def mruby_frame_info(index, frame_id)
+    res = mruby_evaluate("mrb_debug_get_frame(mrb, #{index})", frame_id)
+    return nil if res.nil? || !res['success']
+
+    info = parse_mruby_expr(res['body']['result'])
+    return nil unless info.is_a?(Array) && info.size == 3
+
+    info
+  end
+
+  def mruby_caller_frame(top, index, frame_id)
+    frame = { 'column' => 1, 'id' => top['id'] - index, 'name' => '[mruby]', 'line' => 0 }
+    info = mruby_frame_info(index, frame_id)
+    return frame if info.nil?
+
+    frame['name'] = info[0]
+    unless info[1].empty?
+      frame['source'] = mruby_frame_source(info[1])
+      frame['line'] = info[2].to_i
+    end
+    frame
   end
 
   def restore_response(message)
