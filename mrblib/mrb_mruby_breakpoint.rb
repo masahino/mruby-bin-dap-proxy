@@ -45,6 +45,17 @@ class MrubyBreakpoint
     bp_args
   end
 
+  # Where the breakpoints of filename are in c_breakpoints_line: [first index, count].
+  def breakpoint_range(filename)
+    first = 0
+    @mruby_breakpoints.each do |name, bps|
+      return [first, bps.size] if name == filename
+
+      first += bps.size
+    end
+    [first, 0]
+  end
+
   def c_breakpoints_name
     bp_args = { 'breakpoints' => [] }
     @mruby_breakpoints.each do |filename, bps|

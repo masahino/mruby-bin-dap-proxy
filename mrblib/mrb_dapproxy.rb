@@ -35,6 +35,7 @@ class DapProxy
     @last_ciidx = 999
     @last_stack = nil
     @request_buffer = []
+    @breakpoint_ranges = {} # request seq => [first, count] of the file's breakpoints (breakpoints_r2c)
     @cfunc_step = nil # nil, :waiting, :running, :entering or :returning (see mrb_dapproxy_cfunc.rb)
     @cfunc_target = nil
     @in_cfunc = false
@@ -111,6 +112,9 @@ class DapProxy
     @mruby_code_fetch_bp.set_breakpoints(mrb_filename, message['arguments']['breakpoints'])
     #    message['command'] = 'setFunctionBreakpoints'
     message['arguments'] = @mruby_code_fetch_bp.c_breakpoints_line
+    # The request now holds the breakpoints of every file; the response gives the client back
+    # only those of this file (breakpoints_c2r).
+    @breakpoint_ranges[message['seq']] = @mruby_code_fetch_bp.breakpoint_range(mrb_filename)
     message
   end
 
@@ -129,17 +133,25 @@ class DapProxy
     message
   end
 
+  # The response to a Ruby file's setBreakpoints holds the native breakpoints of every file, in the
+  # order of c_breakpoints_line. Only this file's ones go back, with its source and Ruby lines.
+  # A response whose request breakpoints_r2c did not rewrite is passed on as it is.
   def breakpoints_c2r(message)
-    @request_buffer.select { |req| req['seq'] == message['request_seq'] }.each do |org_req|
-      org_source = org_req['arguments']['source']
-      org_bp = org_req['arguments']['breakpoints']
-      message['body']['breakpoints'].each_with_index do |bp, i|
-        unless bp['source'].nil?
-          message['body']['breakpoints'][i]['source'] = org_source
-          message['body']['breakpoints'][i]['line'] = org_bp[i]['line']
-        end
-      end
+    range = @breakpoint_ranges.delete(message['request_seq'])
+    return message if range.nil?
+
+    org_req = @request_buffer.find { |req| req['seq'] == message['request_seq'] }
+    native = message['body'].nil? ? nil : message['body']['breakpoints']
+    return message if org_req.nil? || native.nil?
+
+    org_source = org_req['arguments']['source']
+    org_bp = org_req['arguments']['breakpoints']
+    first, count = range
+    breakpoints = []
+    (native[first, count] || []).each_with_index do |bp, i|
+      breakpoints.push(bp.merge('source' => org_source, 'line' => org_bp[i]['line']))
     end
+    message['body']['breakpoints'] = breakpoints
     message
   end
 
