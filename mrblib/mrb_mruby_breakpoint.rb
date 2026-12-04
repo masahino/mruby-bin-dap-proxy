@@ -17,16 +17,14 @@ class MrubyBreakpoint
     @use_stepin_breakpoint || @use_next_breakpoint || @use_stepout_breakpoint
   end
 
+  # The Ruby breakpoints of every file are one native breakpoint, the first one: a line of the hook
+  # with their conditions joined by ||. The temporary ones for next and finish follow it.
   def c_breakpoints_line
     bp_args = { 'source' => DAP::Type::Source.new(@c_filename), 'breakpoints' => [] }
-    @mruby_breakpoints.each do |filename, bps|
-      bps.each_with_index do |bp, i|
-        rbp = {}
-        rbp['line'] = @c_line + 3 + i
-        # rbp['condition'] = "#{@condition_prefix}md_strcmp(filename,\"#{filename}\")==0 && line==#{bp['line']}"
-        rbp['condition'] = "#{@condition_prefix}line==#{bp['line']} && (int)strcmp(filename,\"#{filename}\")==0"
-        bp_args['breakpoints'].push rbp
-      end
+    conditions = ruby_conditions
+    unless conditions.empty?
+      bp_args['breakpoints'].push({ 'line' => @c_line + 3,
+                                    'condition' => "#{@condition_prefix}#{conditions.join(' || ')}" })
     end
     if @use_next_breakpoint
       bp_args['breakpoints'].push({
@@ -45,15 +43,15 @@ class MrubyBreakpoint
     bp_args
   end
 
-  # Where the breakpoints of filename are in c_breakpoints_line: [first index, count].
-  def breakpoint_range(filename)
-    first = 0
-    @mruby_breakpoints.each do |name, bps|
-      return [first, bps.size] if name == filename
-
-      first += bps.size
+  # One condition for each Ruby breakpoint, in the order of the files and of their breakpoints.
+  def ruby_conditions
+    conditions = []
+    @mruby_breakpoints.each do |filename, bps|
+      bps.each do |bp|
+        conditions.push "(line==#{bp['line']} && (int)strcmp(filename,\"#{filename}\")==0)"
+      end
     end
-    [first, 0]
+    conditions
   end
 
   def c_breakpoints_name

@@ -160,7 +160,7 @@ def build_breakpoint_proxy
   proxy = build_mock_dap_proxy
   proxy.instance_variable_set(:@mruby_code_fetch_bp,
                               MrubyBreakpoint.new('/m/mrb_debug.c', 269, 'mrb_debug_breakpoint_function'))
-  proxy.instance_variable_set(:@breakpoint_ranges, {})
+  proxy.instance_variable_set(:@ruby_breakpoint_requests, {})
   proxy
 end
 
@@ -173,31 +173,32 @@ def send_ruby_breakpoints(proxy, seq, path, lines)
   proxy.breakpoints_r2c(message)
 end
 
-def native_breakpoints_response(seq, count)
-  breakpoints = (0...count).map do |i|
-    { 'id' => i + 1, 'line' => 272 + i, 'verified' => true,
-      'source' => { 'name' => 'mrb_debug.c', 'path' => '/m/mrb_debug.c' } }
-  end
+# The adapter's answer: the one native breakpoint of the Ruby breakpoints (c_breakpoints_line).
+def native_breakpoints_response(seq)
   { 'type' => 'response', 'command' => 'setBreakpoints', 'request_seq' => seq, 'seq' => 0,
-    'success' => true, 'body' => { 'breakpoints' => breakpoints } }
+    'success' => true,
+    'body' => { 'breakpoints' => [{ 'id' => 2, 'line' => 272, 'verified' => true,
+                                    'source' => { 'name' => 'mrb_debug.c', 'path' => '/m/mrb_debug.c' } }] } }
 end
 
 assert('breakpoints_c2r returns the breakpoints of the second file only') do
   proxy = build_breakpoint_proxy
   send_ruby_breakpoints(proxy, 3, '/w/a.rb', [2])
-  ret = proxy.breakpoints_c2r(native_breakpoints_response(3, 1))
+  ret = proxy.breakpoints_c2r(native_breakpoints_response(3))
   assert_equal 1, ret['body']['breakpoints'].size
   assert_equal '/w/a.rb', ret['body']['breakpoints'][0]['source']['path']
   assert_equal 2, ret['body']['breakpoints'][0]['line']
 
   sent = send_ruby_breakpoints(proxy, 5, '/w/b.rb', [3, 7])
-  assert_equal 3, sent['arguments']['breakpoints'].size
-  ret = proxy.breakpoints_c2r(native_breakpoints_response(5, 3))
+  assert_equal 1, sent['arguments']['breakpoints'].size
+  assert_equal 3, sent['arguments']['breakpoints'][0]['condition'].split(' || ').size
+  ret = proxy.breakpoints_c2r(native_breakpoints_response(5))
   bps = ret['body']['breakpoints']
   assert_equal 2, bps.size
   assert_equal ['/w/b.rb', '/w/b.rb'], bps.map { |bp| bp['source']['path'] }
   assert_equal [3, 7], bps.map { |bp| bp['line'] }
-  assert_equal [2, 3], bps.map { |bp| bp['id'] }
+  assert_equal [2, 2], bps.map { |bp| bp['id'] }
+  assert_equal [true, true], bps.map { |bp| bp['verified'] }
 end
 
 assert('breakpoints_c2r returns no breakpoint when a file has none left') do
@@ -205,7 +206,7 @@ assert('breakpoints_c2r returns no breakpoint when a file has none left') do
   send_ruby_breakpoints(proxy, 3, '/w/a.rb', [2])
   send_ruby_breakpoints(proxy, 5, '/w/b.rb', [3])
   send_ruby_breakpoints(proxy, 7, '/w/a.rb', [])
-  ret = proxy.breakpoints_c2r(native_breakpoints_response(7, 1))
+  ret = proxy.breakpoints_c2r(native_breakpoints_response(7))
   assert_equal [], ret['body']['breakpoints']
 end
 
@@ -214,7 +215,7 @@ assert('breakpoints_c2r passes on a response whose request was not rewritten') d
   send_ruby_breakpoints(proxy, 3, '/w/a.rb', [2])
   proxy.request_buffer.push({ 'seq' => 4, 'type' => 'request', 'command' => 'setFunctionBreakpoints',
                               'arguments' => { 'breakpoints' => [{ 'name' => 'foo' }] } })
-  response = native_breakpoints_response(4, 1)
+  response = native_breakpoints_response(4)
   response['command'] = 'setFunctionBreakpoints'
   ret = proxy.breakpoints_c2r(response)
   assert_equal 'mrb_debug.c', ret['body']['breakpoints'][0]['source']['name']
