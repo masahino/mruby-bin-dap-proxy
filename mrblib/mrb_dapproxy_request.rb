@@ -248,6 +248,8 @@ class DapProxy
   end
 
   def mruby_set_function_breakpoints(message)
+    # kept for prepare_mruby_breakpoint, which runs before @mruby_code_fetch_bp exists
+    @client_function_breakpoints = (message['arguments'] || {})['breakpoints'] || []
     return message if @mruby_code_fetch_bp.nil?
 
     # message['arguments']['breakpoints'].concat(@mruby_code_fetch_bp.c_breakpoints['breakpoints'])

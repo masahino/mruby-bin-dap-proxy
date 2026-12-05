@@ -230,6 +230,48 @@ assert('breakpoints_c2r passes on a failed response') do
   assert_equal response, proxy.breakpoints_c2r(response)
 end
 
+# Answers setFunctionBreakpoints with the location of the hook and keeps the names it was sent.
+class FunctionBreakpointDAPClient
+  attr_reader :sent_names
+
+  def initialize
+    @sent_names = []
+  end
+
+  def setFunctionBreakpoints(args)
+    names = args['breakpoints'].map { |bp| bp.is_a?(Hash) ? bp['name'] : bp.to_h['name'] }
+    @sent_names.push names
+    located = names.map { { 'verified' => true, 'line' => 269, 'source' => { 'path' => '/m/mrb_debug.c' } } }
+    yield({ 'success' => true, 'body' => { 'breakpoints' => located } })
+  end
+end
+
+def build_function_breakpoint_proxy
+  proxy = build_mock_dap_proxy
+  proxy.instance_variable_set(:@debugger, FunctionBreakpointDAPClient.new)
+  proxy.instance_variable_set(:@ruby_breakpoint_requests, {})
+  proxy
+end
+
+assert('the first Ruby breakpoint keeps the function breakpoints of the client') do
+  proxy = build_function_breakpoint_proxy
+  proxy.mruby_set_function_breakpoints({ 'seq' => 3, 'type' => 'request', 'command' => 'setFunctionBreakpoints',
+                                         'arguments' => { 'breakpoints' => [{ 'name' => 'foo' },
+                                                                            { 'name' => 'bar' }] } })
+  send_ruby_breakpoints(proxy, 5, '/w/a.rb', [2])
+
+  hook = 'mrb_debug_breakpoint_function'
+  assert_equal [[hook, 'foo', 'bar'], %w[foo bar]], proxy.instance_variable_get(:@debugger).sent_names
+  assert_equal 269, proxy.mruby_code_fetch_line
+end
+
+assert('the first Ruby breakpoint without function breakpoints of the client') do
+  proxy = build_function_breakpoint_proxy
+  send_ruby_breakpoints(proxy, 5, '/w/a.rb', [2])
+
+  assert_equal [['mrb_debug_breakpoint_function'], []], proxy.instance_variable_get(:@debugger).sent_names
+end
+
 assert('the proxy can exit: Kernel#exit comes from the mruby-exit gem') do
   assert_true Object.new.respond_to?(:exit, true)
 end

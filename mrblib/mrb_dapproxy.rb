@@ -36,6 +36,7 @@ class DapProxy
     @last_stack = nil
     @request_buffer = []
     @ruby_breakpoint_requests = {} # seq of the setBreakpoints requests breakpoints_r2c rewrote
+    @client_function_breakpoints = [] # the function breakpoints the client set last
     @cfunc_step = nil # nil, :waiting, :running, :entering or :returning (see mrb_dapproxy_cfunc.rb)
     @cfunc_target = nil
     @in_cfunc = false
@@ -154,8 +155,11 @@ class DapProxy
 
   def prepare_mruby_breakpoint
     # @mruby_code_fetch_bp = MrubyBreakpoint.new(MRUBY_CODE_FETCH_FUNC)
+    # setFunctionBreakpoints replaces them all: the client's function breakpoints are sent with the
+    # hook, then again without it, so that they are kept.
+    client_bps = @client_function_breakpoints || []
     bp = DAP::Type::FunctionBreakpoint.new(MRUBY_CODE_FETCH_FUNC)
-    @debugger.setFunctionBreakpoints({ 'breakpoints' => [bp] }) do |res|
+    @debugger.setFunctionBreakpoints({ 'breakpoints' => [bp] + client_bps }) do |res|
       @logger.puts res
       if res['success'] && !res['body']['breakpoints'][0]['source'].nil?
         @mruby_code_fetch_source = res['body']['breakpoints'][0]['source']
@@ -164,7 +168,7 @@ class DapProxy
                                                    @mruby_code_fetch_line, MRUBY_CODE_FETCH_FUNC)
       end
     end
-    @debugger.setFunctionBreakpoints({ 'breakpoints' => [] }) do |res|
+    @debugger.setFunctionBreakpoints({ 'breakpoints' => client_bps }) do |res|
     end
   end
 
