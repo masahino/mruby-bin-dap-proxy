@@ -109,10 +109,13 @@ assert('cfunc_step_stopped runs on from mrb_debug_cfunc_function to the C functi
   assert_true proxy.cfunc_step_stopped(cfunc_stopped)
 
   client = proxy.instance_variable_get(:@debugger)
-  assert_equal %w[stackTrace evaluate setInstructionBreakpoints continue], client.commands
+  assert_equal %w[stackTrace evaluate setInstructionBreakpoints evaluate continue], client.commands
   assert_equal 7, client.arguments_of('evaluate')[0]['frameId']
   assert_equal [{ 'instructionReference' => '0x100003f10' }],
                client.arguments_of('setInstructionBreakpoints')[0]['breakpoints']
+  # stops at the next Ruby line when mruby does not call the C function
+  assert_include client.arguments_of('evaluate')[1]['expression'],
+                 'breakpoint set -n mrb_debug_breakpoint_function -o true -N mrb_step_in'
   assert_equal({ 'threadId' => 1 }, client.arguments_of('continue')[0])
   assert_equal :running, proxy.instance_variable_get(:@cfunc_step)
 end
@@ -136,8 +139,9 @@ assert('cfunc_step_stopped steps past the first line of a C function that has so
   assert_true proxy.cfunc_step_stopped(cfunc_stopped)
 
   client = proxy.instance_variable_get(:@debugger)
-  assert_equal %w[stackTrace setInstructionBreakpoints next], client.commands
+  assert_equal %w[stackTrace setInstructionBreakpoints evaluate next], client.commands
   assert_equal [], client.arguments_of('setInstructionBreakpoints')[0]['breakpoints']
+  assert_include client.arguments_of('evaluate')[0]['expression'], 'breakpoint delete mrb_step_in'
   assert_equal :entering, proxy.instance_variable_get(:@cfunc_step)
 end
 
@@ -161,7 +165,21 @@ assert('cfunc_step_stopped forwards the stop in a C function that has no source'
   assert_false proxy.cfunc_step_stopped(cfunc_stopped)
 
   client = proxy.instance_variable_get(:@debugger)
+  assert_equal %w[stackTrace setInstructionBreakpoints evaluate], client.commands
+  assert_nil proxy.instance_variable_get(:@cfunc_step)
+end
+
+assert('cfunc_step_stopped forwards the next Ruby line when mruby did not call the C function') do
+  frame = { 'id' => 524287, 'name' => 'mrb_debug_breakpoint_function' }
+  proxy = build_cfunc_proxy({ 'stackTrace' => cfunc_frame_response(frame) }, :running)
+  proxy.instance_variable_set(:@cfunc_target, ['Foo#name', '0x100003f10'])
+
+  assert_false proxy.cfunc_step_stopped(cfunc_stopped)
+
+  # the one-shot breakpoint is gone by itself, the one at the C function is removed
+  client = proxy.instance_variable_get(:@debugger)
   assert_equal %w[stackTrace setInstructionBreakpoints], client.commands
+  assert_equal [], client.arguments_of('setInstructionBreakpoints')[0]['breakpoints']
   assert_nil proxy.instance_variable_get(:@cfunc_step)
 end
 
@@ -172,7 +190,9 @@ assert('cfunc_step_stopped forwards a stop that is not at the C function') do
   proxy.instance_variable_set(:@cfunc_target, ['String#length', '0x100003f10'])
 
   assert_false proxy.cfunc_step_stopped(cfunc_stopped)
-  assert_false proxy.instance_variable_get(:@debugger).commands.include?('next')
+  client = proxy.instance_variable_get(:@debugger)
+  assert_false client.commands.include?('next')
+  assert_include client.arguments_of('evaluate')[0]['expression'], 'breakpoint delete mrb_step_in'
 end
 
 assert('cfunc_step_stopped forwards the stop of the step over the first line') do

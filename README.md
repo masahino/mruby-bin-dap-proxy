@@ -31,6 +31,19 @@ The target executable must contain
 information. The proxy does not instrument a target that was built without
 these facilities.
 
+## Stepping into C functions
+
+`stepIn` on a Ruby line enters the C function the line calls. `mruby-debug`
+finds the function before the call, and the proxy sets a breakpoint on it.
+
+mruby may do the work of a C function without calling it. For example, mruby
+4.1 reads and writes `attr_accessor` variables inside the VM. The breakpoint on
+the function is then never hit, so the proxy also sets a one-shot breakpoint
+(`mrb_step_in`) on the next Ruby line, and the step ends there.
+
+As a result, `stepIn` on `foo.name.length` goes to the next line and does not
+enter `String#length` when `name` is an `attr_reader`.
+
 ## Native debug adapter
 
 The default adapter command and type are both `lldb-vscode`. The proxy starts

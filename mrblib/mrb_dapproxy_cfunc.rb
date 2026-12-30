@@ -8,6 +8,10 @@
 # instruction breakpoint there, continues, and forwards the stop in the C function. When the C
 # function has source, one `next` moves past its first line.
 #
+# mruby may do the work of a C function without calling it (the VM reads the variable of an
+# attr_reader by itself). So a one-shot breakpoint at the next Ruby line is set too: the step then
+# ends there instead of running on. It is deleted at any other stop.
+#
 # From then on @in_cfunc is true (the C mode). Leaving a C function by next, step or finish lands in
 # the VM (src/vm.c: send_method, mrb_f_send, mrb_vm_exec ...), which says nothing about the Ruby
 # program. In the C mode such a stop is not forwarded: the proxy runs on to the next Ruby line (the
@@ -20,6 +24,8 @@
 # state is set before the request that causes the next stop: events that arrive during a request are
 # handled when it returns.
 class DapProxy
+  CFUNC_STEP_FALLBACK = 'mrb_step_in'.freeze # name of the one-shot breakpoint at the next Ruby line
+
   # Called for every stopped event. Returns true when the event was consumed.
   def cfunc_step_stopped(message)
     return cfunc_mode_stopped(message) if @cfunc_step.nil?
@@ -60,6 +66,8 @@ class DapProxy
     return false unless cfunc_request('setInstructionBreakpoints',
                                       { 'breakpoints' => [{ 'instructionReference' => @cfunc_target[1] }] })
 
+    cfunc_command("breakpoint set -n #{MRUBY_CODE_FETCH_FUNC} -o true -N #{CFUNC_STEP_FALLBACK}")
+
     @cfunc_step = :running
     return true if cfunc_request('continue', { 'threadId' => thread_id })
 
@@ -70,6 +78,8 @@ class DapProxy
   # The stop after the instruction breakpoint was set.
   def cfunc_step_arrived(message, top, thread_id)
     cfunc_request('setInstructionBreakpoints', { 'breakpoints' => [] })
+    # the one-shot breakpoint is still there unless this is its stop
+    cfunc_command("breakpoint delete #{CFUNC_STEP_FALLBACK}") if top['name'] != MRUBY_CODE_FETCH_FUNC
     return false unless cfunc_at_target?(message, top)
 
     @in_cfunc = true
@@ -110,13 +120,7 @@ class DapProxy
 
   # Run on to the next Ruby line.
   def cfunc_return_to_ruby(thread_id)
-    ok = false
-    @debugger.evaluate({ 'expression' => "#{@debugger_config[:expression_prefix]}tbreak #{MRUBY_CODE_FETCH_FUNC}",
-                         'context' => 'repl' }) do |res|
-      @logger.puts res
-      ok = res['success'] == false ? false : true
-    end
-    return false unless ok
+    return false unless cfunc_command("tbreak #{MRUBY_CODE_FETCH_FUNC}")
 
     @cfunc_step = :returning
     return true if cfunc_request('continue', { 'threadId' => thread_id })
@@ -159,6 +163,17 @@ class DapProxy
       frame = frames[0] unless frames.nil?
     end
     frame
+  end
+
+  # Runs a command of the native debugger.
+  def cfunc_command(command)
+    ok = false
+    @debugger.evaluate({ 'expression' => "#{@debugger_config[:expression_prefix]}#{command}",
+                         'context' => 'repl' }) do |res|
+      @logger.puts res
+      ok = res['success'] == false ? false : true
+    end
+    ok
   end
 
   def cfunc_request(command, arguments)
