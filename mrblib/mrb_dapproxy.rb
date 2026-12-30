@@ -109,6 +109,7 @@ class DapProxy
     prepare_mruby_breakpoint if @mruby_code_fetch_bp.nil?
     return message if @mruby_code_fetch_bp.nil?
 
+    move_to_code_lines(mrb_filename, message['arguments']['breakpoints'])
     @mruby_code_fetch_bp.clear_breakpoints(mrb_filename)
     @mruby_code_fetch_bp.set_breakpoints(mrb_filename, message['arguments']['breakpoints'])
     #    message['command'] = 'setFunctionBreakpoints'
@@ -117,6 +118,20 @@ class DapProxy
     # only those of this file (breakpoints_c2r).
     @ruby_breakpoint_requests[message['seq']] = true
     message
+  end
+
+  # A breakpoint on a line without code would never stop: it goes to the next line that has code.
+  # It stays where it is when the file cannot be compiled or no code follows.
+  def move_to_code_lines(filename, breakpoints)
+    return if breakpoints.empty?
+
+    lines = DapProxy.code_lines(filename)
+    return if lines.nil?
+
+    breakpoints.each do |bp|
+      line = lines.select { |l| l >= bp['line'] }.min
+      bp['line'] = line unless line.nil?
+    end
   end
 
   def launch_r2c(message)

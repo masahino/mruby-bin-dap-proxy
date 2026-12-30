@@ -31,6 +31,12 @@ The target executable must contain
 information. The proxy does not instrument a target that was built without
 these facilities.
 
+## Ruby breakpoints
+
+A breakpoint on a line of a Ruby file that has no code (a blank line, a comment,
+the first line of a call written over several lines) is moved to the next line
+that has code. The `setBreakpoints` response holds the line it was moved to.
+
 ## Stepping into C functions
 
 `stepIn` on a Ruby line enters the C function the line calls. `mruby-debug`
