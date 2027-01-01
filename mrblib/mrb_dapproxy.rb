@@ -36,6 +36,7 @@ class DapProxy
     @last_stack = nil
     @request_buffer = []
     @ruby_breakpoint_requests = {} # seq of the setBreakpoints requests breakpoints_r2c rewrote
+    @program = nil # path of the debuggee, nil when its Ruby files cannot be told (remember_program)
     @client_function_breakpoints = [] # the function breakpoints the client set last
     @cfunc_step = nil # nil, :waiting, :running, :entering or :returning (see mrb_dapproxy_cfunc.rb)
     @cfunc_target = nil
@@ -149,6 +150,29 @@ class DapProxy
     message
   end
 
+  # The program is looked at for the Ruby files it was built from (program_has_file?), unless it is
+  # started with a script: the script and the files it loads are not in the program.
+  def remember_program(arguments)
+    program = arguments['program']
+    script = (arguments['args'] || []).any? { |arg| File.extname(arg) == '.rb' }
+    @program = program.nil? || script ? nil : File.expand_path(program)
+  end
+
+  # Whether the program holds the path of a Ruby file, as it does for each file built into it with
+  # enable_debug. nil when that cannot be told.
+  def program_has_file?(path)
+    return nil if @program.nil?
+
+    File.open(@program, 'rb') { |f| f.read }.include?(path)
+  rescue StandardError
+    nil
+  end
+
+  def missing_file_answer
+    { 'verified' => false,
+      'message' => "not built into #{File.basename(@program)}, or built without enable_debug" }
+  end
+
   # The response to a Ruby file's setBreakpoints holds one native breakpoint, first, for the Ruby
   # breakpoints of every file (c_breakpoints_line). Each breakpoint of this file is answered with it,
   # with this file's source and its Ruby line. A response whose request breakpoints_r2c did not
@@ -162,6 +186,7 @@ class DapProxy
 
     org_source = org_req['arguments']['source']
     ruby_bp = native[0] || {}
+    ruby_bp = ruby_bp.merge(missing_file_answer) if program_has_file?(org_source['path']) == false
     message['body']['breakpoints'] = org_req['arguments']['breakpoints'].map do |bp|
       ruby_bp.merge('source' => org_source, 'line' => bp['line'])
     end
@@ -217,7 +242,10 @@ class DapProxy
       @request_buffer.push message.dup
       case message['command']
       when 'launch'
+        remember_program(message['arguments'])
         message = launch_r2c(message)
+      when 'attach'
+        remember_program(message['arguments'])
       when 'setBreakpoints'
         message = breakpoints_r2c(message)
       when 'setFunctionBreakpoints'

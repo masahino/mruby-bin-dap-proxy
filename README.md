@@ -37,6 +37,18 @@ A breakpoint on a line of a Ruby file that has no code (a blank line, a comment,
 the first line of a call written over several lines) is moved to the next line
 that has code. The `setBreakpoints` response holds the line it was moved to.
 
+A breakpoint in a Ruby file the program was not built from never stops. The
+proxy looks for the path of the file in the program given to `launch` or
+`attach`, and answers `verified: false` with a `message` when it is not there.
+A program built without `enable_debug` holds no paths, so it gives the same
+answer. mruby's own Ruby files are in the program with a relative path, and give
+it too.
+
+The proxy does not check when `attach` gives only a process ID, or when an
+argument of `launch` is a `.rb` file. After `attach` to a running `mruby foo.rb`
+with the program given, breakpoints in `foo.rb` stop although the answer is
+`verified: false`.
+
 ## Stepping into C functions
 
 `stepIn` on a Ruby line enters the C function the line calls. `mruby-debug`
